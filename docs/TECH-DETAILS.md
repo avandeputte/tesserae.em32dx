@@ -155,7 +155,7 @@ panel alarm ──cold boot──► launcher ──starts app──► check in
 | Boot | The panel boots a few seconds before its alarm, and the launcher starts the app 5–20 s later |
 | Check in | `/status`, then `/frame` with an ETag, then a download if the frame changed |
 | Clock | `timer.setCurrentTime` from Tesserae's time, so drift doesn't accumulate across sleeps |
-| Alarm | Armed **before** drawing, aimed late by the drift rate the app learns between clock resets. It rings early by the check-in lag the app measures at every alarm wake (boot, launcher, Wi-Fi, frame request), so the check-in lands about 15 s after the moment Tesserae expects it; until a lag is measured, 30 s late instead. The screen-refresh time moves to the same minute. A Tizen alarm is kept as a backup |
+| Alarm | Armed **before** drawing, aimed late by the drift rate the app learns between clock resets. It rings early by the check-in lag the app measures at every alarm wake (boot, launcher, Wi-Fi, frame request), so the check-in lands about 30 s after the moment Tesserae expects it; until a lag is measured, the alarm is set 30 s late instead. The lag counts from when the alarm really rang, by the panel's own clock. The screen-refresh time moves to the same minute. A Tizen alarm is kept as a backup |
 | Idle timer | Raised to 10 min while working, set to 5 min just before sleeping |
 | Paint | The PNG is swapped in as a single DOM change; the refresh takes about 30 s. The frame is then kept on the panel (IndexedDB) |
 | Unchanged frame | Every start finds a blank glass. With a copy kept, the app still sends the ETag, and a 304 is repainted from the copy with no download |
@@ -166,8 +166,9 @@ panel alarm ──cold boot──► launcher ──starts app──► check in
 Each start sends one line to Tesserae's device log. It gives the boot reason, the idle timer, the alarm
 armed last time, how far the panel's clock had drifted, how early an alarm boot came,
 the learned drift rate, the learned check-in lag and what woke the panel (alarm, power button,
-launch). A second line after an alarm wake gives how far the check-in was from the alarm's aim
-and from the moment Tesserae expected. That covers unattended wakes, which a debugger can't.
+launch). A second line after an alarm wake gives how far the alarm rang from its aim (what the
+drift estimate was off by), how long after it the check-in came, and how far that was from the
+moment Tesserae expected. That covers unattended wakes, which a debugger can't.
 
 ### When Tesserae can't be reached
 
@@ -219,6 +220,7 @@ retried.
 | **A long outage drained the battery** (found by simulation, 0.1.7) | Retries stopped growing at 30 min, and each was a cold boot: 46 in a day | Waits grow to 6 h; the kept frame is shown meanwhile (§6) |
 | **One 403 from a proxy unpaired the panel** (simulation, 0.1.7) | Any 401/403 cleared the token, and an unregistered panel on battery booted every 8 min | Only Tesserae's own rejection counts, three wakes in a row; pairing tries are spaced out (§6) |
 | **The panel could sleep seconds after a paint** (simulation, 0.1.7) | A wake that started while the panel settled left the old settle timer running | Each wake cancels the pending timer, and the sleep re-checks the settle time |
+| **The first alarm wake on 0.1.8 measured a 65 s lag; the real one was 22 s** (2027-01-01) | The lag was counted from the alarm's aim. The alarm had been aimed with 1.1 % drift where the clock gained 0.73 % over that sleep, so it rang 43 s late, and that was taken for boot time. The next alarm would have rung too early | Count the lag from when the alarm really rang (armed time less what the panel clock gained); aim 30 s after Tesserae's moment, not 15 |
 | **Battery read 100 % for hours** | `webapis.deviced` is absent on 1061.0; `navigator.getBattery()` reads full after a charge | Use the E-Paper phone app's reading for reference |
 
 **Measuring drift was harder than it looked.** While the app was started by its Tizen
