@@ -279,7 +279,7 @@ pairs as the stock `circuitpython_generic` kind, and moves itself to
 `app/config.json` is packaged with the app. Production:
 
 ```json
-{ "fwVersion": "0.1.8", "serverUrl": "http://<tesserae-host>:8765" }
+{ "fwVersion": "0.1.9", "serverUrl": "http://<tesserae-host>:8765" }
 ```
 
 Leave `installUrl` out: the launcher installs a newer version while the panel
@@ -489,8 +489,9 @@ The settings stack, from lowest to highest priority:
 | `installUrl` | (none) | Leave it unset. With the Custom app URL here, the app checks at each start whether a newer version is waiting, and if so stays awake for up to `updateWaitS` before sleeping (at most twice per version). That turned out to be unnecessary, because the launcher installs while the panel sleeps; it only delays the install |
 | `updateWaitS` | `600` | How long to stay awake when a newer version is waiting (see `installUrl`) |
 | `wakeLeadS` | `30` | Until a check-in lag has been measured, set the alarm this much later than the target. The panel boots a few seconds before its alarm |
-| `wakeLagS` | learned | How long the check-in trails the alarm (boot, launcher, Wi-Fi, frame request). The alarm rings this much earlier, so the check-in lands when Tesserae expects it. Unset, the app measures it at every alarm wake (and goes by the smaller of its average and its latest reading); set it to pin a value |
-| `checkinAfterS` | `15` | Aim the check-in this long after the moment Tesserae expects it. Early is the bad side: the new frame may not be rendered yet |
+| `wakeLagS` | learned | How long the check-in trails the alarm (boot, launcher, Wi-Fi, frame request). The alarm rings this much earlier, so the check-in lands when Tesserae expects it. Unset, the app measures it at every alarm wake, from when the alarm really rang by the panel's own clock (and goes by the smaller of its average and its latest reading); set it to pin a value |
+| `checkinAfterS` | `30` | Aim the check-in this long after the moment Tesserae expects it: the middle of the minute it allows. Early is the bad side (the new frame may not be rendered yet), and the drift estimate can be tens of seconds off over a long sleep |
+| `batteryAwakeS` / `batteryMinSleepS` | `300` / `3600` | On battery, a wait from Tesserae that is too short for a cold boot (under `minDeepSleepS`) is spent awake only while the panel has been up less than `batteryAwakeS`. After that it sleeps `batteryMinSleepS` with a wake-up armed and says so in the device log. Without this the idle timer switches the panel off about 10 minutes after the start with nothing armed |
 | `powerButton` | `power` | The Tesserae button a press of the power button on a sleeping panel is sent as. Tesserae's default for `power` is the next page of a lineup; `refresh` renders afresh; `""` sends none |
 | `keepFrame` | `true` | Keep the last frame on the panel (IndexedDB), for an unchanged dashboard after a cold boot and for outages |
 | `idleAwake` | `10MIN` | Idle timer ("Sleep after") while the app works. It is set to `5MIN` just before sleep |
