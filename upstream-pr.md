@@ -42,13 +42,13 @@ Thank you for this project: it put a Tesserae dashboard on my EM32DX in an eveni
 
 ## On a real panel so far
 
-One EM32DX on USB-C power, updated from 0.1.7 through the Custom app URL with the pairing kept. Two starts so far, one after an sdb install and one after a full sleep: each checked in with Tesserae and went back to sleep about three minutes later, with no frame cache failure in the device log.
+One EM32DX on USB-C power, updated from 0.1.7 through the Custom app URL with the pairing kept. Two starts so far: one after an sdb install (`woke=launch`), and one after a press of the power button on the sleeping panel, which the start line reported as `woke=power button`. Each checked in with Tesserae and went back to sleep about three minutes later, with no frame cache failure in the device log.
 
 Not seen on the panel yet, which is why this is a draft:
 
 - an alarm wake, and with it the lag measurement and where the check-in lands against Tesserae's prediction;
 - a 304 repainted from the kept copy, and an outage;
-- whether `isScheduledPlayBootReason()` always tells an alarm boot from a press. The start line in the device log now ends with `woke=alarm`, `woke=power button` or `woke=launch`, so a wrong read is visible there.
+- whether `isScheduledPlayBootReason()` always tells an alarm boot from a press (the one press so far was read correctly). The start line in the device log now ends with `woke=alarm`, `woke=power button` or `woke=launch`, so a wrong read is visible there.
 
 I will add those results here as the panel produces them.
 
