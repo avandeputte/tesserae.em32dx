@@ -38,7 +38,7 @@
 (function (root) {
   'use strict';
   var K = { alarms: 'tesserae.em32dx.panelAlarms', clockSet: 'tesserae.em32dx.clockSet', spareUntil: 'tesserae.em32dx.spareUntil', lastArmed: 'tesserae.em32dx.lastArmed', drift: 'tesserae.em32dx.drift', updateWait: 'tesserae.em32dx.updateWait',
-    due: 'tesserae.em32dx.due', lag: 'tesserae.em32dx.lag', asleep: 'tesserae.em32dx.asleep' };
+    due: 'tesserae.em32dx.due', lag: 'tesserae.em32dx.ringLag', asleep: 'tesserae.em32dx.asleep' };
 
   function call(fn) {
     try { return { ok: true, value: fn() }; } catch (e) { return { ok: false, error: (e && (e.name + ': ' + (e.message || ''))) || String(e) }; }
@@ -87,7 +87,12 @@
     // CHECKIN_AFTER_S past the moment (early is the bad side: the new frame may not be
     // rendered yet, so of the average and the latest reading the smaller one is used). Until
     // a lag is measured the alarm is set WAKE_LEAD_S late, as before. config wakeLagS pins it.
-    var CHECKIN_AFTER_S = cfg.checkinAfterS === undefined ? 15 : cfg.checkinAfterS;
+    // The lag counts from when the alarm really rang, not from when it was meant to: the
+    // two differ by whatever the drift estimate was off over the sleep (43 s over 3 h 16 min
+    // on 2027-01-01, with 1.1 % assumed and 0.73 % real), and taking that for boot time
+    // would ring the next alarm too early. That same error is why the aim is the middle of
+    // the minute Tesserae allows, not its start.
+    var CHECKIN_AFTER_S = cfg.checkinAfterS === undefined ? 30 : cfg.checkinAfterS;
     var MIN_RING_S = 240;                             // an alarm due before the panel is really down is lost
     function lagS() {
       if (cfg.wakeLagS !== undefined) return cfg.wakeLagS;
@@ -120,7 +125,9 @@
     var paintedAt = 0;
     var timer = null;
     var alarmBoot = false;      // this run began with the panel's alarm, not a person or a restart
+    var rangAt = null;          // when that alarm rang, on the app's clock (ms); null if it cannot be told
     var sleeps = 0;             // sleep() calls in this run
+    var saidAwake = false;      // the device log has this run's line about staying awake
     var notes = [];
     function note(what, r) {
       if (r && !r.ok) { notes.push(what + ': ' + r.error); ui.status(what + ' failed: ' + r.error); }
@@ -217,23 +224,29 @@
     }
 
     /**
-     * How long after the alarm's aim did this wake's check-in come? Learned from alarm wakes
+     * How long after the alarm rang did this wake's check-in come? Learned from alarm wakes
      * only, and only from the first check-in of a run (a retry a minute later is not the lag).
-     * A reading far outside a boot's length is an outage or a press, not a measurement.
+     * The alarm rings when the panel's own clock reaches the armed time, and start() works
+     * out when that was on the app's clock (rangAt). A reading outside a boot's length is
+     * another alarm (they cannot be cancelled) or an outage, not a measurement.
      */
     function learnLag(checkinAt) {
       var due = getJSON(K.due, null);
       setJSON(K.due, null);
-      if (!due || !(due.ring > 0) || cfg.wakeLagS !== undefined) return;
-      var seen = (checkinAt - due.ring) / 1000;
-      if (!(seen >= -120 && seen <= 300)) {
-        notes.push('check-in ' + Math.round(seen) + ' s from the alarm\'s aim: not a usual wake, lag left at ' + JSON.stringify(getJSON(K.lag, null)));
+      if (rangAt === null || cfg.wakeLagS !== undefined) return;
+      var seen = (checkinAt - rangAt) / 1000;
+      var about = '';
+      if (due && due.ring > 0) about += 'the alarm rang ' + Math.round((rangAt - due.ring) / 1000) + ' s after its aim; ';
+      about += 'check-in ' + Math.round(seen) + ' s after it rang';
+      if (due && due.target > 0) about += ', ' + Math.round((checkinAt - due.target) / 1000) + ' s after the moment Tesserae expected';
+      if (!(seen >= 0 && seen <= 180)) {
+        notes.push(about + ': not this wake\'s alarm, lag left at ' + JSON.stringify(getJSON(K.lag, null)));
         return;
       }
       var prev = getJSON(K.lag, null);
       var s = prev && typeof prev.s === 'number' ? (prev.s + seen) / 2 : seen;
       setJSON(K.lag, { s: Math.round(s), last: Math.round(seen), n: ((prev && prev.n) || 0) + 1 });
-      notes.push('check-in ' + Math.round(seen) + ' s after the alarm\'s aim, ' + Math.round((checkinAt - due.target) / 1000) + ' s after the moment Tesserae expected; lag now ' + Math.round(s) + ' s');
+      notes.push(about + '; lag now ' + Math.round(s) + ' s');
     }
 
     function versionNewer(a, b) {
@@ -298,6 +311,9 @@
         setJSON(K.alarms, []);
         var idleWas = call(function () { return ep.getAutoSleepTime(); });
         var panel = w.timer && w.timer.getCurrentTime ? timerClock() : { raw: 'n/a', off: null };
+        // The alarm rang when the panel's clock reached the armed time. That clock runs fast
+        // asleep, so on the app's clock it rang that much sooner.
+        rangAt = (alarmBoot && lastArmed > 0 && panel.off !== null) ? lastArmed - panel.off * 1000 : null;
         learnDrift(panel.off);
         var idle = call(function () { ep.setAutoSleepTime(IDLE_AWAKE); return ep.getAutoSleepTime(); });
         notes.push('start: bootReason=' + show(boot) +
@@ -394,6 +410,13 @@
             if (r.panel && r.panel.ok) setJSON(K.spareUntil, spareAt);
           }
           ui.status('awake ' + plan.sleepS + ' s (' + plan.reason + ')');
+          // Say once per run why the panel is not going to sleep: from the server's side a
+          // panel that checks in every minute looks the same whatever the reason.
+          if (ep && !saidAwake) {
+            saidAwake = true;
+            notes.push('staying awake: next check-in in ' + plan.sleepS + ' s (' + plan.reason + (plan.stayAwake ? ', always on' : ', under ' + MIN_AHEAD_S + ' s is not worth a cold boot') + '), ' +
+              (mains ? 'on external power with a spare wake-up armed' : 'on battery with no wake-up armed'));
+          }
           timer = setT(function () { wake({ reason: 'poll' }); }, Math.max(5, plan.sleepS) * 1000);
           return Promise.resolve({ mode: 'awake' });
         }
