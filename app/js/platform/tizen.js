@@ -70,6 +70,15 @@
     // raised at start; before a planned sleep it goes back to 5 min, for wakes that find the
     // app not started.
     var IDLE_AWAKE = cfg.idleAwake || '10MIN';
+    // A wait too short for a cold boot is spent awake. On battery that can only be brief:
+    // about 10 min after the start the idle timer switches the panel off, and with no wake-up
+    // armed it then stays down until someone presses the button (2027-01-01 05:13, with
+    // Tesserae's sleep interval at 1 minute). So on battery, once a run has been up
+    // BATTERY_AWAKE_S and the server still asks for a short wait, the panel arms a wake-up
+    // and sleeps BATTERY_MIN_SLEEP_S instead. A few minutes are enough for the case that is
+    // meant to be spent awake: arriving a little before a change and being told to come back.
+    var BATTERY_AWAKE_S = cfg.batteryAwakeS === undefined ? 300 : cfg.batteryAwakeS;
+    var BATTERY_MIN_SLEEP_S = cfg.batteryMinSleepS || 3600;
     var IDLE_ASLEEP = '5MIN';
     // The clock the panel's alarms run on (webapis.timer) gains while asleep: ~1.1-1.25 % on
     // this panel (1061.0, 13-14 Dec 2026), 0.76 % on Frame's (1130.7). NTP is off and the app's
@@ -401,6 +410,15 @@
         if (ep) setClock(plan.serverTime);
         var mains = charging() === true;
         var awake = plan.stayAwake || !ep || plan.sleepS < MIN_AHEAD_S;
+        var upS = Math.round((now() - loadedAt) / 1000);
+        if (awake && ep && !plan.stayAwake && !mains && plan.anchorAt > 0 && upS >= BATTERY_AWAKE_S) {
+          // The server's own schedule (not a retry, not pairing) keeps this run awake on battery.
+          var told = 'Tesserae asked for the next check-in in ' + plan.sleepS + ' s, which can only be spent awake. On battery, after ' + upS +
+            ' s up, the panel sleeps ' + Math.round(BATTERY_MIN_SLEEP_S / 60) + ' min instead. Set a longer sleep interval for it in Tesserae.';
+          notes.push(told); ui.status(told);
+          plan = { sleepS: BATTERY_MIN_SLEEP_S, reason: plan.reason + ', too short for battery', stayAwake: false, serverTime: plan.serverTime };
+          awake = false;
+        }
         if (awake) {
           // Polling awake (pairing, always-on, short interval). On the charger keep a
           // spare wake-up armed: unplugging sends the panel to deep sleep silently.

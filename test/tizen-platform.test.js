@@ -479,3 +479,40 @@ test('a run that stays awake says so once in the device log, with what it was to
   await onBattery.p.sleep({ sleepS: 30, reason: 'pairing', stayAwake: true }, () => {});
   assert.equal(onBattery.p.notes.filter((n) => /^staying awake/.test(n)).join(' | '), 'staying awake: next check-in in 30 s (pairing, always on), on battery with no wake-up armed');
 });
+
+test('on battery, short waits from the server are polled awake for a few minutes only, then the panel sleeps an hour with a wake-up armed', async () => {
+  const { p, calls, clock, timers } = load();                                   // NO_CHARGER
+  clock.t += 25000;
+  let r = await p.sleep({ sleepS: 60, reason: 'refresh (304)', stayAwake: false, anchorAt: clock.t }, () => {});
+  assert.equal(r.mode, 'awake');                                                // told to come back in a minute: fine
+  assert.equal(names(calls).includes('set'), false);
+  clock.t += 240000;
+  r = await p.sleep({ sleepS: 60, reason: 'refresh (304)', stayAwake: false, anchorAt: clock.t }, () => {});
+  assert.equal(r.mode, 'awake');                                                // 265 s up: still inside the budget
+  clock.t += 60000;
+  r = await p.sleep({ sleepS: 60, reason: 'refresh (304)', stayAwake: false, anchorAt: clock.t }, () => {});
+  assert.equal(r.mode, 'sleep');                                                // 325 s up: no more polling
+  assert.equal(r.wakeAt, clock.t + 3600 * 1000);
+  assert.deepEqual(names(calls).slice(-3), ['standby', 'autoSleep', 'sleep']);
+  assert.ok(p.notes.some((n) => /Tesserae asked for the next check-in in 60 s.*On battery, after 325 s up, the panel sleeps 60 min instead\. Set a longer sleep interval/.test(n)));
+});
+
+test('that limit leaves the charger, retries, pairing and always-on alone', async () => {
+  // on external power a boot costs nothing: poll as before, with the spare wake-up
+  let t = load({ source: 'AC' });
+  t.clock.t += 400000;
+  assert.equal((await t.p.sleep({ sleepS: 60, reason: 'refresh (304)', stayAwake: false, anchorAt: t.clock.t }, () => {})).mode, 'awake');
+  // a retry after a failed wake (no check-in behind it) keeps its short wait
+  t = load();
+  t.clock.t += 400000;
+  assert.equal((await t.p.sleep({ sleepS: 120, reason: 'retry after error', stayAwake: false }, () => {})).mode, 'awake');
+  // pairing and always-on ask to stay awake by name
+  t = load();
+  t.clock.t += 400000;
+  assert.equal((await t.p.sleep({ sleepS: 30, reason: 'pairing', stayAwake: true, anchorAt: t.clock.t }, () => {})).mode, 'awake');
+  // and batteryMinSleepS / batteryAwakeS set the numbers
+  t = load({ cfg: { batteryMinSleepS: 900, batteryAwakeS: 0 } });
+  t.clock.t += 200000;
+  const r = await t.p.sleep({ sleepS: 60, reason: 'refresh (200)', stayAwake: false, anchorAt: t.clock.t }, () => {});
+  assert.equal(r.wakeAt, t.clock.t + 900 * 1000);
+});
