@@ -2,10 +2,13 @@
 /build/
 /dist/
 *.wgt
+/em32dx-setup
+/em32dx-setup.exe
 
 # Tizen Studio / signing material: never commit certificates or profiles
 *.p12
 *.pfx
+*.key
 author.xml
 signature*.xml
 .sign/

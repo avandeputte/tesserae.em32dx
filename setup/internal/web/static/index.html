@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="setup-token" content="{{TOKEN}}">
+<title>Set up a panel · Tesserae for the EM32DX</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <h1>Set up a panel</h1>
+  <p class="sub">Tesserae for the Samsung EM32DX · app <span id="app-version">…</span> · setup {{VERSION}}</p>
+</header>
+<main>
+  <p class="lead">This page builds the panel app for your panel, signs it with a certificate that Samsung issues to your own Samsung account, and hands it to the panel. It all happens on this computer.</p>
+
+  <section id="s-panel">
+    <h2><span class="n">1</span>Your panel</h2>
+    <label for="duids">Panel ID (Samsung calls it the DUID)</label>
+    <textarea id="duids" rows="2" spellcheck="false" autocomplete="off" autocapitalize="characters" placeholder="For example ABCDEFGHJK123"></textarea>
+    <p class="hint">Samsung's certificate lists the panels it is for by this ID, and a panel that is not listed refuses the app. For more than one panel, put one ID on each line (up to 50).</p>
+    <div id="read-row" class="row" hidden>
+      <input id="panel-ip" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="Panel's IP address, e.g. 192.168.1.50" aria-label="Panel's IP address">
+      <button id="read-duid" type="button" class="secondary">Read it from the panel</button>
+    </div>
+    <p id="read-note" class="hint" hidden></p>
+    <details>
+      <summary>Where do I find the ID?</summary>
+      <ol>
+        <li>On the panel, turn on <b>Developer Mode</b> and enter this computer's IP address as the <b>Host PC IP</b>. The project's README shows where that is.</li>
+        <li>Wake the panel (press its power button), then, within a few minutes:
+          <span id="find-with-sdb">type its IP address above and press <b>Read it from the panel</b>.</span>
+          <span id="find-without-sdb">run <code>sdb connect &lt;panel-ip&gt;:26101</code> and <code>sdb shell 0 getduid</code> on a computer that has Samsung's <code>sdb</code> tool, and type the code it prints here.</span>
+        </li>
+      </ol>
+    </details>
+  </section>
+
+  <section id="s-server">
+    <h2><span class="n">2</span>Your Tesserae server</h2>
+    <label for="server">Address, as the panel will reach it</label>
+    <input id="server" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.4:8765">
+    <p class="hint">Use an address that works from the panel's network, not <code>localhost</code>. You can leave this empty and enter it on the panel's own settings screen instead.</p>
+  </section>
+
+  <section id="s-go">
+    <h2><span class="n">3</span>Sign and build</h2>
+    <ul class="steps">
+      <li id="st-signin"><span class="dot"></span><div><b>Samsung sign-in</b><span class="what"></span></div></li>
+      <li id="st-certs"><span class="dot"></span><div><b>Certificates</b><span class="what"></span></div></li>
+      <li id="st-build"><span class="dot"></span><div><b>Signed app</b><span class="what"></span></div></li>
+    </ul>
+    <div class="row">
+      <button id="go" type="button" class="primary">Sign in with Samsung and build</button>
+      <button id="renew" type="button" class="link" hidden>Get fresh certificates</button>
+    </div>
+    <p id="busy" class="hint" hidden></p>
+    <p id="error" class="error" role="alert" hidden></p>
+    <p class="hint">The sign-in opens in a new tab on Samsung's own site, and Samsung sends the result straight to this computer. Your password never passes through this program, and the sign-in is forgotten when the program closes.</p>
+  </section>
+
+  <section id="s-install" hidden>
+    <h2><span class="n">4</span>Put it on the panel</h2>
+    <p>The panel downloads the app from an <b>install address</b>. This computer can serve it now:</p>
+    <ul id="addresses" class="addresses"></ul>
+    <p id="install-status" class="hint"></p>
+    <ol>
+      <li>In Samsung's <b>E-Paper</b> app, set <b>Content source → Custom → Custom app URL</b> to the install address, with <b>Time Out</b> 300.</li>
+      <li>Restart the panel. It downloads the app, installs it and starts it.</li>
+      <li>The panel then shows a code to register it in Tesserae.</li>
+    </ol>
+    <div class="note">
+      <b>Choose the address with care.</b> The panel asks this address for updates every time it starts, and changing it later makes the panel install afresh and forget its Tesserae pairing. For everyday use, put the two files on a machine that is always on, such as the one that runs Tesserae, and give the panel that address instead.
+      <div class="row">
+        <button id="dl-package" type="button" class="secondary">Download the app file</button>
+        <button id="dl-sssp" type="button" class="secondary">Download sssp_config.xml</button>
+      </div>
+      <span class="hint">Both go in a folder named <code>install</code>. The server must send a Content-Length, which <code>python3 -m http.server 8790</code> does.</span>
+    </div>
+    <h3>What the panel has fetched</h3>
+    <ul id="hits" class="hits"></ul>
+  </section>
+</main>
+<footer>
+  <p>Your keys and certificates are kept in <code id="data-dir"></code>. <b>Back that folder up.</b> An update only installs over the app if it carries the same author certificate, and that certificate cannot be issued twice.</p>
+</footer>
+<script src="/app.js"></script>
+</body>
+</html>

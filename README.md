@@ -119,6 +119,7 @@ that each cost a test run.
 | `app/js/platform/tizen.js` | Everything Samsung: identity, battery, clock, alarms, idle timer, standby, sleep |
 | `app/js/platform/sim.js` | The same interface in desktop Chrome, with deep sleep simulated |
 | `tools/package.sh` | Build, sign and write `dist/TessEM32dx.wgt` plus `dist/sssp_config.xml` |
+| `setup/` | The setup page: certificates, signing and the install address without Tizen Studio (Go; [setup/README.md](setup/README.md)) |
 | `tools/dev-server.js` | Mock Tesserae, the app, and `/install/` for the panel's launcher; `--proxy` to a real server |
 | `tools/batterylog.py` | Battery and wake logger for the Tesserae host (cron) |
 | `server/hardware/samsung/em32dx.json` | The Tesserae device kind `samsung_em32dx` |
@@ -131,6 +132,13 @@ that each cost a test run.
 
 Steps marked **(panel)** need the panel on the network. The rest can be done
 before it arrives.
+
+> **A shorter way, still new:** `go run ./setup` opens a page that asks for the
+> panel's ID and your Tesserae address, gets the certificates with your own
+> Samsung account, and builds, signs and serves the app. It stands in for
+> steps 2, 5, 7 and the "while developing" part of 8, with no Tizen Studio. It
+> has not been proven on a panel yet, so the steps below remain the tested
+> route. See **[setup/README.md](setup/README.md)**.
 
 ### 1. Samsung account
 
