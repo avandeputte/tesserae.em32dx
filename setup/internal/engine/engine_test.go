@@ -18,6 +18,7 @@ import (
 
 	em32dx "github.com/avandeputte/tesserae.em32dx"
 	"github.com/avandeputte/tesserae.em32dx/setup/internal/fake"
+	"github.com/avandeputte/tesserae.em32dx/setup/internal/pki"
 	"github.com/avandeputte/tesserae.em32dx/setup/internal/samsung"
 	"github.com/avandeputte/tesserae.em32dx/setup/internal/wgt"
 )
@@ -131,7 +132,7 @@ func TestFromNothingToAPackage(t *testing.T) {
 		}
 	}
 	req := r.samsung.DistributorReqs[0]
-	if !strings.Contains(req.Subject.String(), "dana@example.com") || req.Subject.CommonName != "TizenSDK" {
+	if pki.SubjectEmail(req.Subject) != "dana@example.com" || req.Subject.CommonName != "TizenSDK" {
 		t.Errorf("distributor subject: %s", req.Subject)
 	}
 
@@ -251,6 +252,46 @@ func TestTheAuthorCertificateIsKept(t *testing.T) {
 	}
 	if err := r.Certificates(); err == nil || r.samsung.AuthorCalls != 1 {
 		t.Errorf("a damaged author certificate: err=%v, requests=%d", err, r.samsung.AuthorCalls)
+	}
+
+	// nor is a key whose certificate has gone missing (a backup of the
+	// certificate still belongs to that key), or the other way round
+	keyBefore, _ := os.ReadFile(filepath.Join(r.Dir(), "author.key"))
+	if err := os.Remove(filepath.Join(r.Dir(), "author.crt")); err != nil {
+		t.Fatal(err)
+	}
+	err := r.Certificates()
+	keyAfter, _ := os.ReadFile(filepath.Join(r.Dir(), "author.key"))
+	if err == nil || r.samsung.AuthorCalls != 1 || !bytes.Equal(keyBefore, keyAfter) {
+		t.Errorf("a key without its certificate: err=%v, requests=%d, key kept=%v", err, r.samsung.AuthorCalls, bytes.Equal(keyBefore, keyAfter))
+	}
+	if st := r.State(); st.Author.Present || st.Author.Problem == "" {
+		t.Errorf("the page is not told about the half-kept author certificate: %+v", st.Author)
+	}
+	if err := r.Build(); err == nil || !strings.Contains(err.Error(), "author.crt is missing") {
+		t.Errorf("building with half an author certificate: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir(), "author.crt"), author1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(r.Dir(), "author.key")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Certificates(); err == nil || r.samsung.AuthorCalls != 1 {
+		t.Errorf("a certificate without its key: err=%v, requests=%d", err, r.samsung.AuthorCalls)
+	}
+	// with both back, everything works again
+	if err := os.WriteFile(filepath.Join(r.Dir(), "author.key"), keyBefore, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Certificates(); err != nil || r.samsung.AuthorCalls != 1 {
+		t.Errorf("after restoring both files: err=%v, requests=%d", err, r.samsung.AuthorCalls)
+	}
+	if err := r.Build(); err != nil {
+		t.Error(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(r.Dir(), "*.tmp")); len(left) != 0 {
+		t.Errorf("temporary files left behind: %v", left)
 	}
 }
 

@@ -52,8 +52,12 @@ func TestDistributorCSR(t *testing.T) {
 	if req.Subject.CommonName != "TizenSDK" || req.SignatureAlgorithm != x509.SHA512WithRSA {
 		t.Fatalf("got %q, %v", req.Subject.CommonName, req.SignatureAlgorithm)
 	}
-	if !strings.Contains(req.Subject.String(), "dana@example.com") {
-		t.Errorf("no e-mail in the subject: %s", req.Subject)
+	if got := SubjectEmail(req.Subject); got != "dana@example.com" {
+		t.Errorf("e-mail in the subject: %q (%s)", got, req.Subject)
+	}
+	// Samsung's tool sends the address as an IA5String.
+	if !bytes.Contains(req.RawSubject, append([]byte{0x16, 16}, "dana@example.com"...)) {
+		t.Error("the e-mail address is not an IA5String")
 	}
 	// The names must arrive spelled as Samsung's tool spells them, in this order.
 	want := []string{"URN:tizen:packageid=", "URN:tizen:deviceid=ABCDEFGHJK123", "URN:tizen:deviceid=ZYXWVUTSRQ987"}

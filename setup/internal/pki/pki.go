@@ -179,6 +179,20 @@ func ParseCertsPEM(data []byte) ([]*x509.Certificate, error) {
 	return out, nil
 }
 
+// SubjectEmail gives the emailAddress attribute of a parsed name, or "".
+// (Name.String prints that attribute in a form that differs between Go
+// versions, so nothing should read it from there.)
+func SubjectEmail(n pkix.Name) string {
+	for _, a := range n.Names {
+		if a.Type.Equal(oidEmailAddress) {
+			if v, ok := a.Value.(string); ok {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
 // DeviceIDs lists the panel IDs a distributor certificate names, read from
 // the raw extension so that their spelling is kept.
 func DeviceIDs(cert *x509.Certificate) []string {

@@ -13,15 +13,16 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write   # to create the release
+    strategy:
+      matrix:
+        go: ['1.22', 'stable']   # the oldest Go that go.mod allows, and the current one
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: ${{ matrix.go }}
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -32,6 +33,17 @@ jobs:
           npm test
           go vet ./...
           go test ./setup/...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # to create the release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
       - name: Build
         run: |
           version="${GITHUB_REF_NAME}"

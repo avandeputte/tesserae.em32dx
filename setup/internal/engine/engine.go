@@ -168,14 +168,25 @@ type identity struct {
 	cert *x509.Certificate
 }
 
+// load reads a key and its certificate. Only when neither file exists is the
+// answer os.ErrNotExist: one file without the other is damage, and must not
+// look like a clean start (a fresh author certificate would then overwrite a
+// key that a backup of the certificate still belongs to).
 func (e *Engine) load(kind string) (*identity, error) {
-	keyPEM, err := os.ReadFile(e.path(kind + ".key"))
-	if err != nil {
-		return nil, err
-	}
-	certPEM, err := os.ReadFile(e.path(kind + ".crt"))
-	if err != nil {
-		return nil, err
+	keyPEM, keyErr := os.ReadFile(e.path(kind + ".key"))
+	certPEM, certErr := os.ReadFile(e.path(kind + ".crt"))
+	noKey, noCert := errors.Is(keyErr, os.ErrNotExist), errors.Is(certErr, os.ErrNotExist)
+	switch {
+	case noKey && noCert:
+		return nil, os.ErrNotExist
+	case noKey:
+		return nil, fmt.Errorf("%s.crt is there but %s.key is missing", kind, kind)
+	case noCert:
+		return nil, fmt.Errorf("%s.key is there but %s.crt is missing", kind, kind)
+	case keyErr != nil:
+		return nil, keyErr
+	case certErr != nil:
+		return nil, certErr
 	}
 	key, err := pki.ParseKeyPEM(keyPEM)
 	if err != nil {
@@ -196,10 +207,25 @@ func (e *Engine) save(kind string, key *rsa.PrivateKey, certPEM []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFile(e.path(kind+".key"), keyPEM, 0o600); err != nil {
+	// Both files are written in full under temporary names before either
+	// takes its real name, so a full disk cannot leave a key without its
+	// certificate.
+	keyPath, certPath := e.path(kind+".key"), e.path(kind+".crt")
+	for _, f := range []struct {
+		path string
+		data []byte
+	}{{keyPath, keyPEM}, {certPath, certPEM}} {
+		if err := os.WriteFile(f.path+".tmp", f.data, 0o600); err != nil {
+			os.Remove(keyPath + ".tmp")
+			os.Remove(certPath + ".tmp")
+			return err
+		}
+		_ = os.Chmod(f.path+".tmp", 0o600)
+	}
+	if err := os.Rename(keyPath+".tmp", keyPath); err != nil {
 		return err
 	}
-	return writeFile(e.path(kind+".crt"), certPEM, 0o600)
+	return os.Rename(certPath+".tmp", certPath)
 }
 
 // issued checks what Samsung sent back before anything is kept.
@@ -354,12 +380,16 @@ func (e *Engine) Build() error {
 		return err
 	}
 	author, err := e.load("author")
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return errors.New("there is no author certificate yet: get the certificates first")
+	} else if err != nil {
+		return fmt.Errorf("the author certificate kept in %s cannot be used: %w", e.dir, err)
 	}
 	dist, err := e.load("distributor")
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return errors.New("there is no distributor certificate yet: get the certificates first")
+	} else if err != nil {
+		return fmt.Errorf("the distributor certificate cannot be used (%w): get new certificates", err)
 	}
 	now := e.Now()
 	if now.After(dist.cert.NotAfter) {
