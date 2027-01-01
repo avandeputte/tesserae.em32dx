@@ -37,7 +37,8 @@
  */
 (function (root) {
   'use strict';
-  var K = { alarms: 'tesserae.em32dx.panelAlarms', clockSet: 'tesserae.em32dx.clockSet', spareUntil: 'tesserae.em32dx.spareUntil', lastArmed: 'tesserae.em32dx.lastArmed', drift: 'tesserae.em32dx.drift', updateWait: 'tesserae.em32dx.updateWait' };
+  var K = { alarms: 'tesserae.em32dx.panelAlarms', clockSet: 'tesserae.em32dx.clockSet', spareUntil: 'tesserae.em32dx.spareUntil', lastArmed: 'tesserae.em32dx.lastArmed', drift: 'tesserae.em32dx.drift', updateWait: 'tesserae.em32dx.updateWait',
+    due: 'tesserae.em32dx.due', lag: 'tesserae.em32dx.lag', asleep: 'tesserae.em32dx.asleep' };
 
   function call(fn) {
     try { return { ok: true, value: fn() }; } catch (e) { return { ok: false, error: (e && (e.name + ': ' + (e.message || ''))) || String(e) }; }
@@ -78,6 +79,22 @@
     // config clockDriftPct pins the rate. What remains is the boot itself, which comes up
     // ~10-30 s before the alarm; Tesserae renders 60 s ahead, so a short lead is plenty.
     var WAKE_LEAD_S = cfg.wakeLeadS === undefined ? 30 : cfg.wakeLeadS;
+    // Keeping Tesserae's appointment. Tesserae expects the next check-in one sleep after this
+    // one (its smart sync renders a lineup's page seconds before that moment, and only for a
+    // panel that has arrived within a minute of it three times running). The check-in trails
+    // the alarm by the boot, the launcher, Wi-Fi and the frame request, so the app measures
+    // that lag at every alarm wake and rings the alarm that much earlier, aiming to check in
+    // CHECKIN_AFTER_S past the moment (early is the bad side: the new frame may not be
+    // rendered yet, so of the average and the latest reading the smaller one is used). Until
+    // a lag is measured the alarm is set WAKE_LEAD_S late, as before. config wakeLagS pins it.
+    var CHECKIN_AFTER_S = cfg.checkinAfterS === undefined ? 15 : cfg.checkinAfterS;
+    var MIN_RING_S = 240;                             // an alarm due before the panel is really down is lost
+    function lagS() {
+      if (cfg.wakeLagS !== undefined) return cfg.wakeLagS;
+      var l = getJSON(K.lag, null);
+      if (!l || typeof l.s !== 'number') return null;
+      return typeof l.last === 'number' ? Math.min(l.s, l.last) : l.s;
+    }
     var DRIFT_DEFAULT_PCT = 1.1;
     function driftPct() {
       if (cfg.clockDriftPct !== undefined) return cfg.clockDriftPct;
@@ -102,6 +119,8 @@
     var loadedAt = now();
     var paintedAt = 0;
     var timer = null;
+    var alarmBoot = false;      // this run began with the panel's alarm, not a person or a restart
+    var sleeps = 0;             // sleep() calls in this run
     var notes = [];
     function note(what, r) {
       if (r && !r.ok) { notes.push(what + ': ' + r.error); ui.status(what + ' failed: ' + r.error); }
@@ -197,6 +216,26 @@
       setJSON(K.drift, { pct: Math.round(avg * 1000) / 1000, last: Math.round(pct * 1000) / 1000, overS: Math.round(since) });
     }
 
+    /**
+     * How long after the alarm's aim did this wake's check-in come? Learned from alarm wakes
+     * only, and only from the first check-in of a run (a retry a minute later is not the lag).
+     * A reading far outside a boot's length is an outage or a press, not a measurement.
+     */
+    function learnLag(checkinAt) {
+      var due = getJSON(K.due, null);
+      setJSON(K.due, null);
+      if (!due || !(due.ring > 0) || cfg.wakeLagS !== undefined) return;
+      var seen = (checkinAt - due.ring) / 1000;
+      if (!(seen >= -120 && seen <= 300)) {
+        notes.push('check-in ' + Math.round(seen) + ' s from the alarm\'s aim: not a usual wake, lag left at ' + JSON.stringify(getJSON(K.lag, null)));
+        return;
+      }
+      var prev = getJSON(K.lag, null);
+      var s = prev && typeof prev.s === 'number' ? (prev.s + seen) / 2 : seen;
+      setJSON(K.lag, { s: Math.round(s), last: Math.round(seen), n: ((prev && prev.n) || 0) + 1 });
+      notes.push('check-in ' + Math.round(seen) + ' s after the alarm\'s aim, ' + Math.round((checkinAt - due.target) / 1000) + ' s after the moment Tesserae expected; lag now ' + Math.round(s) + ' s');
+    }
+
     function versionNewer(a, b) {
       a = String(a).split('.').map(Number); b = String(b).split('.').map(Number);
       for (var i = 0; i < Math.max(a.length, b.length); i++) {
@@ -244,6 +283,13 @@
         // sleep nobody asked for can be traced without a debugger attached.
         var show = function (r) { return r.ok ? JSON.stringify(r.value) : 'ERR ' + r.error; };
         var lastArmed = getJSON(K.lastArmed, 0);
+        // Did the last run end in a deliberate full sleep? Then a start that the alarm did not
+        // cause is a person at the power button. (A restart after an update or a sideload finds
+        // the flag down, and is a plain launch.)
+        var wasAsleep = getJSON(K.asleep, false) === true;
+        setJSON(K.asleep, false);
+        alarmBoot = !!(boot.ok && Number(boot.value));
+        var pressed = !alarmBoot && wasAsleep;
         // A new start means the panel booted, and an alarm boot may have used up the alarm we
         // recorded: the panel can fire it well before its time (06:20 for 06:47 on 2026-12-14,
         // 06:38 and 09:35 for 06:47 and 09:47 the day before). Keeping the record made the
@@ -266,9 +312,17 @@
           ' ntp=' + show(call(function () { return w.timer.getNTP(); })) +
           ' earlyBy=' + (boot.ok && Number(boot.value) && lastArmed ? Math.round((lastArmed - now()) / 1000) + 's' : '-') +
           ' lastClockSet=' + JSON.stringify(getJSON(K.clockSet, null)) +
-          ' drift=' + JSON.stringify(getJSON(K.drift, null)) + ' aimPct=' + driftPct());
+          ' drift=' + JSON.stringify(getJSON(K.drift, null)) + ' aimPct=' + driftPct() +
+          ' lag=' + JSON.stringify(getJSON(K.lag, null)) +
+          ' woke=' + (alarmBoot ? 'alarm' : pressed ? 'power button' : 'launch'));
         checkUpdate();
-        return Promise.resolve({ reason: boot.ok && Number(boot.value) ? 'scheduled-boot' : 'launch', fresh: true });
+        var trigger = { reason: alarmBoot ? 'scheduled-boot' : 'launch', fresh: true };
+        // The power button is the panel's one key: pass a press on as a Tesserae button (its
+        // default for "power" goes on to the next page of a lineup). config powerButton names
+        // another button ("refresh" renders afresh), '' sends none.
+        var name = cfg.powerButton === undefined ? 'power' : String(cfg.powerButton || '');
+        if (pressed && name) trigger.button = name;
+        return Promise.resolve(trigger);
       },
 
       identity: function () {
@@ -306,17 +360,28 @@
 
       onExternalPower: function () { return battReady.then(function () { return charging() === true; }); },
 
-      showFrame: function (bytes, env) {
-        return ui.showImage(bytes, env, 0).then(function () { paintedAt = now(); });
+      showFrame: function (bytes, env, opts) {
+        return ui.showImage(bytes, env, 0, opts).then(function () { paintedAt = now(); });
       },
 
       showPage: function (page) {
         return ui.showPage(page).then(function () { paintedAt = now(); });
       },
 
-      /** plan: {sleepS, reason, stayAwake, serverTime?} */
+      /**
+       * A new wake is starting: drop whatever timer the last plan left (settle, poll, still-up).
+       * Left alone, a settle timer fired into the new wake and put the panel to sleep seconds
+       * after its paint. The wake-up armed for that plan stays armed; alarms cannot be cancelled.
+       */
+      hold: function () {
+        if (timer) { clearT(timer); timer = null; }
+      },
+
+      /** plan: {sleepS, reason, stayAwake, serverTime?, anchorAt?}; anchorAt: when Tesserae heard from us (ms) */
       sleep: function (plan, wake) {
         if (timer) { clearT(timer); timer = null; }
+        if (ep && alarmBoot && sleeps === 0 && plan.anchorAt > 0) learnLag(plan.anchorAt);
+        sleeps++;
         if (ep) setClock(plan.serverTime);
         var mains = charging() === true;
         var awake = plan.stayAwake || !ep || plan.sleepS < MIN_AHEAD_S;
@@ -337,9 +402,13 @@
         // that wait, and a panel that goes down unarmed sleeps until the next
         // daily screen refresh (lost the race on 2026-12-12 at 03:25).
         var sleepS = Math.min(MAX_WAKE_S, plan.sleepS);
+        // When Tesserae expects the next check-in, and when the alarm has to ring for that.
+        var targetAt = (plan.anchorAt > 0 ? plan.anchorAt : now()) + sleepS * 1000;
+        var lag = lagS();
+        var ringInS = Math.max(MIN_RING_S, (targetAt - now()) / 1000 + (lag === null ? WAKE_LEAD_S : CHECKIN_AFTER_S - lag));
         // The panel's alarm clock runs fast while asleep: aim later so it rings on time.
-        var aimS = Math.min(MAX_WAKE_S, Math.round(sleepS * (1 + driftPct() / 100)));
-        var wakeAt = now() + (aimS + WAKE_LEAD_S) * 1000;
+        var aimS = Math.min(MAX_WAKE_S, Math.round(ringInS * (1 + driftPct() / 100)));
+        var wakeAt = now() + aimS * 1000;
         var r2 = arm(wakeAt);
         if (!r2.panel.ok) {
           ui.status('cannot schedule a wake-up; staying awake on a JS timer');
@@ -350,6 +419,7 @@
         var hm = new Date(wakeAt);
         call(function () { ep.setScreenRefreshTime({ hour: hm.getHours(), minute: hm.getMinutes() }); });
         setJSON(K.lastArmed, wakeAt);
+        setJSON(K.due, { target: targetAt, ring: Math.round(now() + ringInS * 1000) });
         var settle = Math.max(paintedAt + SETTLE_MS, loadedAt + START_SETTLE_MS) - now();
         if (settle > 0) {
           ui.status('wake-up armed for ' + hm.toISOString() + '; waiting ' + Math.round(settle / 1000) + ' s for the panel to settle before sleeping');
@@ -362,6 +432,13 @@
 
     /** The wake-up is already armed: put the panel into full sleep now. */
     function goDown(wakeAt, sleepS, wake) {
+      // Painted again since this was planned? Give that refresh its full time as well:
+      // sleeping mid-refresh leaves a half-drawn screen and loses the alarm.
+      var wait = Math.max(paintedAt + SETTLE_MS, loadedAt + START_SETTLE_MS) - now();
+      if (wait > 0) {
+        timer = setT(function () { timer = null; goDown(wakeAt, sleepS, wake); }, wait);
+        return { mode: 'settling', ms: wait, wakeAt: wakeAt };
+      }
       if (update.pending && now() < update.until) {
         // The alarm is armed; stay up so the launcher can finish installing, then run a fresh cycle.
         ui.status('update waiting to install; staying awake until ' + new Date(update.until).toISOString());
@@ -375,8 +452,12 @@
       setJSON(K.spareUntil, 0);
       ui.status('sleeping; wake-up at ' + new Date(wakeAt).toISOString());
       // Safety net if the panel stays up (refused sleep): try again later.
-      timer = setT(function () { wake({ reason: 'still-up' }); }, Math.max(240, Math.min(sleepS, 3600)) * 1000);
+      timer = setT(function () { setJSON(K.asleep, false); wake({ reason: 'still-up' }); }, Math.max(240, Math.min(sleepS, 3600)) * 1000);
+      // Remember that this run ended in a sleep it asked for: the next start tells a press of
+      // the power button from a restart by that.
+      setJSON(K.asleep, true);
       var s = note('epaper.goToSleep', call(function () { ep.goToSleep(); }));
+      if (!s.ok) setJSON(K.asleep, false);
       return { mode: s.ok ? 'sleep' : 'sleep-refused', wakeAt: wakeAt };
     }
     return p;
