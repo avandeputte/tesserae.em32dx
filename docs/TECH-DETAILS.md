@@ -160,7 +160,7 @@ panel alarm ──cold boot──► launcher ──starts app──► check in
 | Paint | The PNG is swapped in as a single DOM change; the refresh takes about 30 s. The frame is then kept on the panel (IndexedDB) |
 | Unchanged frame | Every start finds a blank glass. With a copy kept, the app still sends the ETag, and a 304 is repainted from the copy with no download |
 | Sleep | No sooner than 150 s after page load and 60 s after a paint (sleeping mid-refresh loses the alarm) |
-| Short intervals | Under 5 minutes the app stays awake and polls (alarms that close are lost) |
+| Short intervals | Under 5 minutes the app stays awake and polls (alarms that close are lost). On battery only for the first 5 minutes of a run; then it sleeps an hour |
 | Awake time | About 3–4 minutes per wake |
 
 Each start sends one line to Tesserae's device log. It gives the boot reason, the idle timer, the alarm
@@ -221,6 +221,7 @@ retried.
 | **One 403 from a proxy unpaired the panel** (simulation, 0.1.7) | Any 401/403 cleared the token, and an unregistered panel on battery booted every 8 min | Only Tesserae's own rejection counts, three wakes in a row; pairing tries are spaced out (§6) |
 | **The panel could sleep seconds after a paint** (simulation, 0.1.7) | A wake that started while the panel settled left the old settle timer running | Each wake cancels the pending timer, and the sleep re-checks the settle time |
 | **The first alarm wake on 0.1.8 measured a 65 s lag; the real one was 22 s** (2027-01-01) | The lag was counted from the alarm's aim. The alarm had been aimed with 1.1 % drift where the clock gained 0.73 % (on USB power), so it rang 43 s late, and that was taken for boot time. The next alarm would have rung too early | Count the lag from when the alarm really rang (armed time less what the panel clock gained); aim 30 s after Tesserae's moment, not 15 |
+| **The panel went down with no alarm set and stayed down** (2027-01-01 05:13, on battery) | Tesserae's sleep interval for the panel was 1 minute, so every check-in was answered with a 60 s wait. Waits under 5 minutes are polled awake, and the spare wake-up is only armed on external power. About 10 minutes after the start the idle timer switched the panel off | On battery, stop polling once the run has been up 5 minutes: arm a wake-up and sleep an hour (`batteryAwakeS`, `batteryMinSleepS`), and say so in the device log. Set the sleep interval in Tesserae long (up to 24 h) and let lineups pull wakes earlier |
 | **Battery read 100 % for hours** | `webapis.deviced` is absent on 1061.0; `navigator.getBattery()` reads full after a charge | Use the E-Paper phone app's reading for reference |
 
 **Measuring drift was harder than it looked.** While the app was started by its Tizen
