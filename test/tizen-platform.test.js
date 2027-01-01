@@ -28,7 +28,8 @@ function load(opts = {}) {
     console, JSON, Math, Promise, Number, String,
     fetch: opts.fetch,
     Date: class extends Date { constructor(...a) { a.length ? super(...a) : super(clock.t); } static now() { return clock.t; } },
-    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout: () => {},
+    setTimeout: (fn, ms) => { timers.push({ fn, ms, cleared: false }); return timers.length; },
+    clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; },
     document: { addEventListener() {}, hidden: false },
     navigator: { getBattery: async () => ({ level: 0.42, charging: opts.navCharging ?? false }) },
     localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); } },
@@ -53,10 +54,13 @@ function load(opts = {}) {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(__dirname + '/../app/js/platform/tizen.js', 'utf8'), ctx);
   const statuses = [];
-  const ui = { status: (m) => statuses.push(m), showImage: async () => {}, showPage: async () => {} };
-  const p = ctx.TesseraePlatforms.tizen(ui, { _now: () => clock.t, _setTimeout: ctx.setTimeout, _clearTimeout: () => {}, clockDriftPct: opts.learn ? undefined : (opts.drift ?? 0), wakeLeadS: opts.lead ?? 0, ...(opts.cfg || {}) });
-  return { p, calls, timers, clock, statuses, store };
+  const images = [];
+  const ui = { status: (m) => statuses.push(m), showImage: async (...a) => { images.push(a); }, showPage: async () => {} };
+  const p = ctx.TesseraePlatforms.tizen(ui, { _now: () => clock.t, _setTimeout: ctx.setTimeout, _clearTimeout: ctx.clearTimeout, clockDriftPct: opts.learn ? undefined : (opts.drift ?? 0), wakeLeadS: opts.lead ?? 0, ...(opts.cfg || {}) });
+  return { p, calls, timers, clock, statuses, store, images };
 }
+// The timers still pending, as the platform left them.
+const live = (timers) => timers.filter((t) => !t.cleared);
 const names = (calls) => calls.map((c) => c[0]);
 
 test('identity and telemetry use webapis.network / deviced', async () => {
@@ -268,4 +272,156 @@ test('caps a wake-up at one week', async () => {
   const s = calls.find((c) => c[0] === 'set')[1];
   const at = new Date(s.year, s.month - 1, s.day, s.hour, s.minute, s.second).getTime();
   assert.ok(at - clock.t <= 604800 * 1000);
+});
+
+
+// ---- 0.1.8 -------------------------------------------------------------------------------
+
+test('a wake that starts while the panel settles takes over: the old settle timer cannot put it to sleep', async () => {
+  const { p, calls, timers, clock } = load();
+  await p.sleep({ sleepS: 900, reason: 'refresh', stayAwake: false }, () => {});   // settling until 150 s after load
+  assert.equal(live(timers).length, 1);
+  clock.t += 100000;
+  p.hold();                                                                       // main.js, as the new wake begins
+  assert.equal(live(timers).length, 0);
+  clock.t += 45000;
+  await p.showFrame(new Uint8Array(1), { render_id: 'r2' });                       // the new wake paints at 145 s
+  const r = await p.sleep({ sleepS: 900, reason: 'refresh', stayAwake: false }, () => {});
+  assert.equal(r.mode, 'settling'); assert.equal(r.ms, 60000);                    // a full 60 s after that paint
+  assert.equal(names(calls).includes('sleep'), false);
+});
+
+test('a paint during the settle wait postpones the sleep to 60 s after it', async () => {
+  const { p, calls, timers, clock } = load();
+  await p.sleep({ sleepS: 900, reason: 'refresh', stayAwake: false }, () => {});
+  clock.t += 145000;
+  await p.showFrame(new Uint8Array(1), { render_id: 'late' });                     // painted while settling
+  clock.t += 5000;
+  await timers[0].fn();                                                           // the 150 s settle timer fires
+  assert.equal(names(calls).includes('sleep'), false);                            // used to sleep here, 5 s after the paint
+  assert.equal(timers.length, 2); assert.equal(timers[1].ms, 55000);
+  clock.t += 55000;
+  await timers[1].fn();
+  assert.deepEqual(names(calls).slice(-3), ['standby', 'autoSleep', 'sleep']);
+  assert.equal(names(calls).filter((n) => n === 'set').length, 1);                // still the one alarm
+});
+
+test('a kept frame shown as old passes its line on to the page', async () => {
+  const { p, images } = load();
+  await p.showFrame(new Uint8Array(1), { render_id: 'r' }, { stale: 'No contact' });
+  assert.deepEqual(images[0][3], { stale: 'No contact' });
+});
+
+// One run that ends in a full sleep; returns what the next start needs.
+async function sleptRun(opts = {}) {
+  const first = load(opts);
+  first.clock.t += 200000;
+  const anchorAt = first.clock.t - 2000;
+  const r = await first.p.sleep({ sleepS: opts.sleepS ?? 3600, reason: 'r', stayAwake: false, anchorAt }, () => {});
+  assert.equal(r.mode, 'sleep');                                                  // long after load and paint: straight down
+  return { first, r, anchorAt, target: anchorAt + (opts.sleepS ?? 3600) * 1000 };
+}
+
+test('the next check-in is aimed at the moment Tesserae expects: one sleep after it heard from the panel', async () => {
+  const { r, target } = await sleptRun();
+  assert.equal(r.wakeAt, target);   // nothing measured yet, lead 0: the alarm rings on the moment itself
+});
+
+test('an alarm wake measures how far the check-in trails the alarm, and the next alarm rings that much earlier', async () => {
+  const { first, target } = await sleptRun();
+  const next = load({ store: first.store, boot: 1 });
+  next.clock.t = target - 3000;                                                   // the panel boots a little before its alarm
+  await next.p.start(() => {});
+  next.clock.t = target + 50000;                                                  // launcher, Wi-Fi, frame: check-in 50 s late
+  const anchorAt = next.clock.t;
+  next.clock.t += 2000;
+  const r = await next.p.sleep({ sleepS: 3600, reason: 'r', stayAwake: false, anchorAt }, () => {});
+  assert.deepEqual(JSON.parse(first.store['tesserae.em32dx.lag']), { s: 50, last: 50, n: 1 });
+  assert.equal(r.wakeAt, anchorAt + (3600 + 15 - 50) * 1000);                    // to check in 15 s after the moment
+  assert.ok(next.p.notes.some((n) => /check-in 50 s after the alarm's aim, 50 s after the moment Tesserae expected; lag now 50 s/.test(n)));
+  // the wake after that came 20 s late against its aim: the lag is averaged, not replaced
+  const due = JSON.parse(first.store['tesserae.em32dx.due']);
+  const third = load({ store: first.store, boot: 1 });
+  third.clock.t = due.ring;
+  await third.p.start(() => {});
+  third.clock.t = due.ring + 20000;
+  const r3 = await third.p.sleep({ sleepS: 3600, reason: 'r', stayAwake: false, anchorAt: third.clock.t }, () => {});
+  assert.deepEqual(JSON.parse(first.store['tesserae.em32dx.lag']), { s: 35, last: 20, n: 2 });
+  // late is the safe side, so the alarm goes by the smaller of the average and the latest reading
+  assert.equal(r3.wakeAt, third.clock.t + (3600 + 15 - 20) * 1000);
+});
+
+test('only the first check-in of an alarm wake is a measurement', async () => {
+  // a press of the power button hours before the alarm
+  let { first, target } = await sleptRun();
+  let next = load({ store: first.store, boot: 0 });
+  next.clock.t = target - 2 * 3600 * 1000;
+  await next.p.start(() => {});
+  await next.p.sleep({ sleepS: 3600, reason: 'r', stayAwake: false, anchorAt: next.clock.t }, () => {});
+  assert.equal(first.store['tesserae.em32dx.lag'], undefined);
+  // an alarm wake that found Tesserae down and got through ten minutes later
+  ({ first, target } = await sleptRun());
+  next = load({ store: first.store, boot: 1 });
+  next.clock.t = target;
+  await next.p.start(() => {});
+  next.clock.t = target + 600000;
+  await next.p.sleep({ sleepS: 3600, reason: 'r', stayAwake: false, anchorAt: next.clock.t }, () => {});
+  assert.equal(first.store['tesserae.em32dx.lag'], undefined);
+  assert.ok(next.p.notes.some((n) => /not a usual wake/.test(n)));
+  // an alarm wake whose first try failed (a plan with no check-in), then a retry that worked
+  ({ first, target } = await sleptRun());
+  next = load({ store: first.store, boot: 1 });
+  next.clock.t = target + 30000;
+  await next.p.start(() => {});
+  await next.p.sleep({ sleepS: 60, reason: 'retry after error', stayAwake: false }, () => {});
+  next.clock.t += 60000;
+  await next.p.sleep({ sleepS: 3600, reason: 'r', stayAwake: false, anchorAt: next.clock.t }, () => {});
+  assert.equal(first.store['tesserae.em32dx.lag'], undefined);
+});
+
+test('a lag that would ring the alarm too soon is held to 4 minutes ahead', async () => {
+  const { p, calls, clock } = load({ cfg: { wakeLagS: 200 } });
+  clock.t += 200000;
+  await p.sleep({ sleepS: 300, reason: 'r', stayAwake: false, anchorAt: clock.t - 60000 }, () => {});
+  assert.equal(setAt(calls) - clock.t, 240 * 1000);
+});
+
+test('a press of the power button on a sleeping panel is passed on as a Tesserae button', async () => {
+  const { first } = await sleptRun();
+  assert.equal(first.store['tesserae.em32dx.asleep'], 'true');
+  const next = load({ store: first.store, boot: 0 });                             // not the alarm
+  const trigger = await next.p.start(() => {});
+  assert.equal(trigger.reason, 'launch'); assert.equal(trigger.button, 'power'); assert.equal(trigger.fresh, true);
+  assert.match(next.p.notes[0], /woke=power button/);
+  // the app started again without a sleep in between (an update, a sideload): no press
+  const again = load({ store: first.store, boot: 0 });
+  const t2 = await again.p.start(() => {});
+  assert.equal(t2.button, undefined); assert.match(again.p.notes[0], /woke=launch/);
+});
+
+test('the alarm\'s own wake is not a press, and the button can be renamed or switched off', async () => {
+  let { first } = await sleptRun();
+  let next = load({ store: first.store, boot: 1 });
+  let trigger = await next.p.start(() => {});
+  assert.equal(trigger.reason, 'scheduled-boot'); assert.equal(trigger.button, undefined);
+  assert.match(next.p.notes[0], /woke=alarm/);
+  ({ first } = await sleptRun());
+  next = load({ store: first.store, boot: 0, cfg: { powerButton: 'refresh' } });
+  assert.equal((await next.p.start(() => {})).button, 'refresh');
+  ({ first } = await sleptRun());
+  next = load({ store: first.store, boot: 0, cfg: { powerButton: '' } });
+  assert.equal((await next.p.start(() => {})).button, undefined);
+});
+
+test('a panel that refused to sleep, or stayed up, is not remembered as asleep', async () => {
+  const refused = load({ deny: ['sleep'] });
+  refused.clock.t += 200000;
+  await refused.p.sleep({ sleepS: 900, reason: 'r', stayAwake: false }, () => {});
+  assert.equal(refused.store['tesserae.em32dx.asleep'], 'false');
+  const up = load();
+  up.clock.t += 200000;
+  await up.p.sleep({ sleepS: 900, reason: 'r', stayAwake: false }, () => {});
+  assert.equal(up.store['tesserae.em32dx.asleep'], 'true');
+  live(up.timers).pop().fn();                                                     // the still-up safety net
+  assert.equal(up.store['tesserae.em32dx.asleep'], 'false');
 });

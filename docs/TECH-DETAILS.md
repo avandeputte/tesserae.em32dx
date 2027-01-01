@@ -155,16 +155,54 @@ panel alarm ──cold boot──► launcher ──starts app──► check in
 | Boot | The panel boots a few seconds before its alarm, and the launcher starts the app 5–20 s later |
 | Check in | `/status`, then `/frame` with an ETag, then a download if the frame changed |
 | Clock | `timer.setCurrentTime` from Tesserae's time, so drift doesn't accumulate across sleeps |
-| Alarm | Armed **before** drawing, aimed late by the drift rate the app learns between clock resets, plus a 30 s margin. The screen-refresh time moves to the same minute. A Tizen alarm is kept as a backup |
+| Alarm | Armed **before** drawing, aimed late by the drift rate the app learns between clock resets. It rings early by the check-in lag the app measures at every alarm wake (boot, launcher, Wi-Fi, frame request), so the check-in lands about 15 s after the moment Tesserae expects it; until a lag is measured, 30 s late instead. The screen-refresh time moves to the same minute. A Tizen alarm is kept as a backup |
 | Idle timer | Raised to 10 min while working, set to 5 min just before sleeping |
-| Paint | The PNG is swapped in as a single DOM change; the refresh takes about 30 s |
+| Paint | The PNG is swapped in as a single DOM change; the refresh takes about 30 s. The frame is then kept on the panel (IndexedDB) |
+| Unchanged frame | Every start finds a blank glass. With a copy kept, the app still sends the ETag, and a 304 is repainted from the copy with no download |
 | Sleep | No sooner than 150 s after page load and 60 s after a paint (sleeping mid-refresh loses the alarm) |
 | Short intervals | Under 5 minutes the app stays awake and polls (alarms that close are lost) |
 | Awake time | About 3–4 minutes per wake |
 
 Each start sends one line to Tesserae's device log. It gives the boot reason, the idle timer, the alarm
 armed last time, how far the panel's clock had drifted, how early an alarm boot came,
-and the learned drift rate. That covers unattended wakes, which a debugger can't.
+the learned drift rate, the learned check-in lag and what woke the panel (alarm, power button,
+launch). A second line after an alarm wake gives how far the check-in was from the alarm's aim
+and from the moment Tesserae expected. That covers unattended wakes, which a debugger can't.
+
+### When Tesserae can't be reached
+
+A failed wake is retried after 1 and 2 minutes awake, then after 5, 15 and 30 minutes, 1, 3 and
+6 hours, and every 6 hours from then on. Each wait of 5 minutes or more ends in a cold boot, so a
+day of outage costs about 10 boots (it was 46 when the waits stopped growing at 30 minutes). On
+external power the waits stop at 30 minutes. From the second failure in a row, a blank glass gets
+the kept frame with a line along its bottom edge: "No contact with Tesserae since …". Without a
+kept frame the error page appears at the fourth failure, as before.
+
+The same spacing applies to an unregistered panel on battery once its 10 minutes of awake polling
+are over (it used to boot every 8 minutes). A press of the power button starts the 10 minutes again.
+
+The pairing is only dropped when Tesserae itself rejects the token (a JSON error body) on three
+wakes in a row. A 401 or 403 page from a reverse proxy is an ordinary failed wake.
+
+A wake has a time limit of 6 minutes, and every request's limit covers its body. A heartbeat that
+fails after the frame was downloaded no longer costs the frame: it is painted, then the wake is
+retried.
+
+### Working with Tesserae's scheduler
+
+- **Wake reason.** The heartbeat carries `wake_reason` (`timer`, `button`, `launch`), which
+  Tesserae's battery chart uses to label each wake, `power_plugged` for its battery tile, and
+  `panel_firmware` (Samsung's firmware) as a row on the device card.
+- **Keeping the appointment.** Tesserae predicts the next check-in as the last one plus the
+  `next_poll_s` it issued, and replaces a `sleep_until` reported by the device unless the two
+  agree within 30 s. After three check-ins within a minute of its prediction it trusts the
+  device, and a lineup with smart sync is then rendered seconds before the wake. So the app
+  doesn't report a time of its own; it measures its lag and lands on Tesserae's moment.
+- **Power button.** A start that the alarm did not cause, after a sleep the app asked for, is a
+  press. It is sent on the frame request as button `power` with a counter that survives sleep.
+  Tesserae acts on it although its catalog entry says the panel has no buttons (that only
+  hides the mapping screen): its default for `power` is the next page of a lineup, and a press
+  isn't scored against the wake prediction.
 
 ## 7. Problems found, and fixes
 
@@ -178,6 +216,9 @@ and the learned drift rate. That covers unattended wakes, which a debugger can't
 | **The panel flashed every 30 s** while debugging | Any DOM change triggers a full refresh, including a changing status line | Change the DOM only to paint |
 | **A part-drawn screen after an update** | The launcher installs while the panel sleeps | Not a fault; the next wake runs the new version |
 | **Stray extra wakes after button presses** | Old alarms remain and fire at their time | Harmless, and rare at a twice-daily schedule |
+| **A long outage drained the battery** (found by simulation, 0.1.7) | Retries stopped growing at 30 min, and each was a cold boot: 46 in a day | Waits grow to 6 h; the kept frame is shown meanwhile (§6) |
+| **One 403 from a proxy unpaired the panel** (simulation, 0.1.7) | Any 401/403 cleared the token, and an unregistered panel on battery booted every 8 min | Only Tesserae's own rejection counts, three wakes in a row; pairing tries are spaced out (§6) |
+| **The panel could sleep seconds after a paint** (simulation, 0.1.7) | A wake that started while the panel settled left the old settle timer running | Each wake cancels the pending timer, and the sleep re-checks the settle time |
 | **Battery read 100 % for hours** | `webapis.deviced` is absent on 1061.0; `navigator.getBattery()` reads full after a charge | Use the E-Paper phone app's reading for reference |
 
 **Measuring drift was harder than it looked.** While the app was started by its Tizen
