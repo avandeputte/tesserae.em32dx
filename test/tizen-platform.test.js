@@ -491,10 +491,25 @@ test('on battery, short waits from the server are polled awake for a few minutes
   assert.equal(r.mode, 'awake');                                                // 265 s up: still inside the budget
   clock.t += 60000;
   r = await p.sleep({ sleepS: 60, reason: 'refresh (304)', stayAwake: false, anchorAt: clock.t }, () => {});
-  assert.equal(r.mode, 'sleep');                                                // 325 s up: no more polling
-  assert.equal(r.wakeAt, clock.t + 3600 * 1000);
-  assert.deepEqual(names(calls).slice(-3), ['standby', 'autoSleep', 'sleep']);
+  assert.equal(r.wakeAt, clock.t + 3600 * 1000);                                // 325 s up: no more polling
   assert.ok(p.notes.some((n) => /Tesserae asked for the next check-in in 60 s.*On battery, after 325 s up, the panel sleeps 60 min instead\. Set a longer sleep interval/.test(n)));
+  // The wake-up is armed, but the panel stays up 5 s more: that line was only just written,
+  // and it is the one that tells the owner what to change. main.js sends it in that time.
+  assert.equal(r.mode, 'settling'); assert.equal(r.ms, 5000);
+  assert.equal(names(calls).includes('sleep'), false);
+  assert.equal(names(calls).filter((n) => n === 'set').length, 1);
+  clock.t += 5000;
+  await live(timers).pop().fn();
+  assert.deepEqual(names(calls).slice(-3), ['standby', 'autoSleep', 'sleep']);
+  assert.equal(names(calls).filter((n) => n === 'set').length, 1);              // and no second alarm
+});
+
+test('with nothing new to say, a panel that has settled goes down at once', async () => {
+  const { p, calls, clock } = load();
+  clock.t += 200000;                                                            // past the 150 s after page load
+  const r = await p.sleep({ sleepS: 900, reason: 'refresh (304)', stayAwake: false, anchorAt: clock.t }, () => {});
+  assert.equal(r.mode, 'sleep');
+  assert.deepEqual(names(calls).slice(-3), ['standby', 'autoSleep', 'sleep']);
 });
 
 test('that limit leaves the charger, retries, pairing and always-on alone', async () => {
