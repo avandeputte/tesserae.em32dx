@@ -152,10 +152,10 @@ panel alarm ──cold boot──► launcher ──starts app──► check in
 
 | Step | Detail |
 |---|---|
-| Boot | The panel boots a few seconds before its alarm, and the launcher starts the app 5–20 s later |
+| Boot | The panel comes up as the armed **minute** begins on its own clock, whatever second was asked for, and the app is running about half a minute later (29 to 33 s in four alarm wakes on firmware 1130.7, twice before the armed second itself) |
 | Check in | `/status`, then `/frame` with an ETag, then a download if the frame changed |
-| Clock | `timer.setCurrentTime` from Tesserae's time, so drift doesn't accumulate across sleeps |
-| Alarm | Armed **before** drawing, aimed late by the drift rate the app learns between clock resets. It rings early by the check-in lag the app measures at every alarm wake (boot, launcher, Wi-Fi, frame request), so the check-in lands about 30 s after the moment Tesserae expects it; until a lag is measured, the alarm is set 30 s late instead. The lag counts from when the alarm really rang, by the panel's own clock. The screen-refresh time moves to the same minute. A Tizen alarm is kept as a backup |
+| Clock | `timer.setCurrentTime` from Tesserae's time, so drift doesn't accumulate across sleeps. A wake that didn't reach Tesserae sets it from the app's own clock: the wake-up is armed on the panel's clock, and after a long sleep that one is minutes ahead |
+| Alarm | Armed **before** drawing, for second 0 of a minute, since the panel comes up as the minute begins. The app picks the first minute from which its check-in comes no sooner than 5 s after the moment Tesserae expects it, so the check-in lands within the minute after that. For this it measures, at every alarm wake, how far into the armed minute its check-in came (boot, launcher, Wi-Fi, frame request; 30 s assumed until there is a reading), and it stretches the aim by the drift rate it learns between clock resets. The screen-refresh time is set to the same minute. A Tizen alarm is kept as a backup |
 | Idle timer | Raised to 10 min while working, set to 5 min just before sleeping |
 | Paint | The PNG is swapped in as a single DOM change; the refresh takes about 30 s. The frame is then kept on the panel (IndexedDB) |
 | Unchanged frame | Every start finds a blank glass. With a copy kept, the app still sends the ETag, and a 304 is repainted from the copy with no download |
@@ -165,10 +165,10 @@ panel alarm ──cold boot──► launcher ──starts app──► check in
 
 Each start sends one line to Tesserae's device log. It gives the boot reason, the idle timer, the alarm
 armed last time, how far the panel's clock had drifted, how early an alarm boot came,
-the learned drift rate, the learned check-in lag and what woke the panel (alarm, power button,
-launch). A second line after an alarm wake gives how far the alarm rang from its aim (what the
-drift estimate was off by), how long after it the check-in came, and how far that was from the
-moment Tesserae expected. That covers unattended wakes, which a debugger can't.
+the learned drift rate, the learned check-in lag (`lag=`, seconds from the start of the armed
+minute) and what woke the panel (alarm, power button, launch). A second line after an alarm wake
+gives how far from its aim the armed minute began (what the drift estimate was off by), how far
+into that minute the check-in came, and how far that was from the moment Tesserae expected. That covers unattended wakes, which a debugger can't.
 
 ### When Tesserae can't be reached
 
@@ -198,7 +198,8 @@ retried.
   `next_poll_s` it issued, and replaces a `sleep_until` reported by the device unless the two
   agree within 30 s. After three check-ins within a minute of its prediction it trusts the
   device, and a lineup with smart sync is then rendered seconds before the wake. So the app
-  doesn't report a time of its own; it measures its lag and lands on Tesserae's moment.
+  doesn't report a time of its own; it measures how long it takes to check in and picks the
+  minute to wake in, so that the check-in follows Tesserae's moment by 5 to 65 s.
 - **Power button.** A start that the alarm did not cause, after a sleep the app asked for, is a
   press. It is sent on the frame request as button `power` with a counter that survives sleep.
   Tesserae acts on it although its catalog entry says the panel has no buttons (that only
@@ -221,6 +222,8 @@ retried.
 | **One 403 from a proxy unpaired the panel** (simulation, 0.1.7) | Any 401/403 cleared the token, and an unregistered panel on battery booted every 8 min | Only Tesserae's own rejection counts, three wakes in a row; pairing tries are spaced out (§6) |
 | **The panel could sleep seconds after a paint** (simulation, 0.1.7) | A wake that started while the panel settled left the old settle timer running | Each wake cancels the pending timer, and the sleep re-checks the settle time |
 | **The first alarm wake on 0.1.8 measured a 65 s lag; the real one was 22 s** (2027-01-01) | The lag was counted from the alarm's aim. The alarm had been aimed with 1.1 % drift where the clock gained 0.73 % over that sleep, so it rang 43 s late, and that was taken for boot time. The next alarm would have rung too early | Count the lag from when the alarm really rang (armed time less what the panel clock gained); aim 30 s after Tesserae's moment, not 15 |
+| **Check-ins landed up to a minute off, by the luck of the armed second** (2027-01-02) | The panel doesn't come up at the armed second. It comes up as the armed minute begins: in four alarm wakes, armed for seconds 07, 44, 18 and 40, the app was running 29 to 33 s into the minute each time, twice before the armed second. So the "lag" counted from the armed second was not a boot time (16 s at one wake, −7 s at the next), and a check-in could come from a quarter minute before Tesserae's moment to three quarters after it | Arm whole minutes, and measure the check-in from the start of the armed minute (§6). The earlier readings are dropped |
+| **A retry could be armed in the panel clock's past** (found by reading the code, not seen on a panel) | A wake that didn't reach Tesserae left the panel clock alone, and after 12 h asleep that clock is about 5 minutes ahead. The retry was armed by the app's clock, so a 5-minute retry lay behind the panel's clock, and an alarm that close or past is lost | Without a server time, set the panel clock from the app's own before arming |
 | **The panel went down with no alarm set and stayed down** (2027-01-01 05:13, on battery) | Tesserae's sleep interval for the panel was 1 minute, so every check-in was answered with a 60 s wait. Waits under 5 minutes are polled awake, and the spare wake-up is only armed on external power. About 10 minutes after the start the idle timer switched the panel off | On battery, stop polling once the run has been up 5 minutes: arm a wake-up and sleep an hour (`batteryAwakeS`, `batteryMinSleepS`), and say so in the device log. Set the sleep interval in Tesserae long (up to 24 h) and let lineups pull wakes earlier |
 | **Battery read 100 % for hours** | `webapis.deviced` is absent on 1061.0; `navigator.getBattery()` reads full after a charge | Use the E-Paper phone app's reading for reference |
 
@@ -319,6 +322,7 @@ A hidden menu (Secure MDC, Custom App Player) is reported to open by tapping the
 - The E-Paper phone app's Bluetooth protocol: documented or sniffable? It could give a precise battery reading.
 - Samsung's own dithering (an `rgb24` gamut) compared with Tesserae's.
 - The exact cost of full sleep, which needs a measurement over a day with no wakes.
+- Why does the panel come up as the armed minute begins? Either the firmware drops the seconds of `setScheduleWakeupTime`, or the daily screen refresh, which the app sets to the same minute, gets there first. Arming a wake-up with the refresh time set elsewhere would tell. The app arms second 0 for both, so it works either way.
 
 ## 14. Sources
 

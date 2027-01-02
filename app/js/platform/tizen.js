@@ -38,7 +38,7 @@
 (function (root) {
   'use strict';
   var K = { alarms: 'tesserae.em32dx.panelAlarms', clockSet: 'tesserae.em32dx.clockSet', spareUntil: 'tesserae.em32dx.spareUntil', lastArmed: 'tesserae.em32dx.lastArmed', drift: 'tesserae.em32dx.drift', updateWait: 'tesserae.em32dx.updateWait',
-    due: 'tesserae.em32dx.due', lag: 'tesserae.em32dx.ringLag', asleep: 'tesserae.em32dx.asleep' };
+    due: 'tesserae.em32dx.due', lag: 'tesserae.em32dx.minuteLag', asleep: 'tesserae.em32dx.asleep' };
 
   function call(fn) {
     try { return { ok: true, value: fn() }; } catch (e) { return { ok: false, error: (e && (e.name + ': ' + (e.message || ''))) || String(e) }; }
@@ -85,23 +85,31 @@
     // own clock reads right regardless, so nothing corrected it: after two days alarms fired
     // 27 min early. The app now sets that clock at every wake (setClock) and aims each alarm
     // later by the rate it measures between two resets (learnDrift), 1.1 % until it has one.
-    // config clockDriftPct pins the rate. What remains is the boot itself, which comes up
-    // ~10-30 s before the alarm; Tesserae renders 60 s ahead, so a short lead is plenty.
-    var WAKE_LEAD_S = cfg.wakeLeadS === undefined ? 30 : cfg.wakeLeadS;
+    // config clockDriftPct pins the rate.
+    //
     // Keeping Tesserae's appointment. Tesserae expects the next check-in one sleep after this
     // one (its smart sync renders a lineup's page seconds before that moment, and only for a
-    // panel that has arrived within a minute of it three times running). The check-in trails
-    // the alarm by the boot, the launcher, Wi-Fi and the frame request, so the app measures
-    // that lag at every alarm wake and rings the alarm that much earlier, aiming to check in
-    // CHECKIN_AFTER_S past the moment (early is the bad side: the new frame may not be
-    // rendered yet, so of the average and the latest reading the smaller one is used). Until
-    // a lag is measured the alarm is set WAKE_LEAD_S late, as before. config wakeLagS pins it.
-    // The lag counts from when the alarm really rang, not from when it was meant to: the
-    // two differ by whatever the drift estimate was off over the sleep (43 s over 3 h 16 min
-    // on 2027-01-01, with 1.1 % assumed and 0.73 % real), and taking that for boot time
-    // would ring the next alarm too early. That same error is why the aim is the middle of
-    // the minute Tesserae allows, not its start.
-    var CHECKIN_AFTER_S = cfg.checkinAfterS === undefined ? 30 : cfg.checkinAfterS;
+    // panel that has arrived within a minute of it three times running).
+    //
+    // The panel does not come up at the second that was armed. It comes up as the armed MINUTE
+    // begins on its own clock, and the app checks in about half a minute later. Four alarm
+    // wakes on 1 and 2 January 2027 (firmware 1130.7), armed for seconds 07, 44, 18 and 40 of
+    // their minute, all had the app running 29 to 33 s into that minute, twice before the
+    // armed second itself. (Whether the firmware drops the seconds or the daily screen refresh,
+    // which is set to the same minute, gets there first, the log cannot tell. Both are now
+    // armed for second 0, so it makes no difference.) Versions up to 0.1.10 aimed at a second
+    // and took "check-in minus armed second" for the boot time, so a check-in could land from
+    // a quarter minute before Tesserae's moment to three quarters after it, by the luck of
+    // the second.
+    //
+    // So: the app arms whole minutes. It measures, at every alarm wake, how long after the
+    // start of the armed minute its check-in came (BOOT_S until there is a reading; config
+    // wakeLagS pins it), and picks the first whole minute from which a check-in comes no
+    // sooner than CHECKIN_AFTER_S after the moment. Early is the bad side (the new frame may
+    // not be rendered yet), so the check-in lands in the minute that follows that point, and
+    // of the average and the latest reading the smaller one is used.
+    var CHECKIN_AFTER_S = cfg.checkinAfterS === undefined ? 5 : cfg.checkinAfterS;
+    var BOOT_S = 30;
     var MIN_RING_S = 240;                             // an alarm due before the panel is really down is lost
     // What sleep() notes while it plans (the measured lag, a sleep made longer on battery) is
     // sent by main.js right after sleep() returns. Where the panel would go down in that same
@@ -110,7 +118,7 @@
     function lagS() {
       if (cfg.wakeLagS !== undefined) return cfg.wakeLagS;
       var l = getJSON(K.lag, null);
-      if (!l || typeof l.s !== 'number') return null;
+      if (!l || typeof l.s !== 'number') return BOOT_S;
       return typeof l.last === 'number' ? Math.min(l.s, l.last) : l.s;
     }
     var DRIFT_DEFAULT_PCT = 1.1;
@@ -237,11 +245,11 @@
     }
 
     /**
-     * How long after the alarm rang did this wake's check-in come? Learned from alarm wakes
-     * only, and only from the first check-in of a run (a retry a minute later is not the lag).
-     * The alarm rings when the panel's own clock reaches the armed time, and start() works
-     * out when that was on the app's clock (rangAt). A reading outside a boot's length is
-     * another alarm (they cannot be cancelled) or an outage, not a measurement.
+     * How long after the armed minute began did this wake's check-in come? Learned from alarm
+     * wakes only, and only from the first check-in of a run (a retry a minute later is not the
+     * boot). The panel comes up when its own clock reaches that minute, and start() works out
+     * when that was on the app's clock (rangAt). A reading outside a boot's length is another
+     * alarm (they cannot be cancelled) or an outage, not a measurement.
      */
     function learnLag(checkinAt) {
       var due = getJSON(K.due, null);
@@ -249,8 +257,8 @@
       if (rangAt === null || cfg.wakeLagS !== undefined) return;
       var seen = (checkinAt - rangAt) / 1000;
       var about = '';
-      if (due && due.ring > 0) about += 'the alarm rang ' + Math.round((rangAt - due.ring) / 1000) + ' s after its aim; ';
-      about += 'check-in ' + Math.round(seen) + ' s after it rang';
+      if (due && due.ring > 0) about += 'the armed minute began ' + Math.round((rangAt - due.ring) / 1000) + ' s after its aim; ';
+      about += 'check-in ' + Math.round(seen) + ' s into it';
       if (due && due.target > 0) about += ', ' + Math.round((checkinAt - due.target) / 1000) + ' s after the moment Tesserae expected';
       if (!(seen >= 0 && seen <= 180)) {
         notes.push(about + ': not this wake\'s alarm, lag left at ' + JSON.stringify(getJSON(K.lag, null)));
@@ -324,9 +332,10 @@
         setJSON(K.alarms, []);
         var idleWas = call(function () { return ep.getAutoSleepTime(); });
         var panel = w.timer && w.timer.getCurrentTime ? timerClock() : { raw: 'n/a', off: null };
-        // The alarm rang when the panel's clock reached the armed time. That clock runs fast
-        // asleep, so on the app's clock it rang that much sooner.
-        rangAt = (alarmBoot && lastArmed > 0 && panel.off !== null) ? lastArmed - panel.off * 1000 : null;
+        // The panel came up when its clock reached the armed minute (an alarm armed by 0.1.10
+        // or older carries seconds, which the panel did not wait for). That clock runs fast
+        // asleep, so on the app's clock it was that much sooner.
+        rangAt = (alarmBoot && lastArmed > 0 && panel.off !== null) ? Math.floor(lastArmed / 60000) * 60000 - panel.off * 1000 : null;
         learnDrift(panel.off);
         var idle = call(function () { ep.setAutoSleepTime(IDLE_AWAKE); return ep.getAutoSleepTime(); });
         notes.push('start: bootReason=' + show(boot) +
@@ -412,7 +421,11 @@
         var noted = notes.length;
         if (ep && alarmBoot && sleeps === 0 && plan.anchorAt > 0) learnLag(plan.anchorAt);
         sleeps++;
-        if (ep) setClock(plan.serverTime);
+        // The wake-up is armed on the panel's own clock. A wake that never reached Tesserae has
+        // no server time to set it from, and after a long sleep that clock is minutes ahead
+        // (320 s after 12 h): a 5-minute retry would be armed in its past, and such an alarm is
+        // lost. The app's own clock, right at every start so far, is the next best.
+        if (ep) setClock(plan.serverTime > 0 ? plan.serverTime : now() / 1000);
         var mains = charging() === true;
         var awake = plan.stayAwake || !ep || plan.sleepS < MIN_AHEAD_S;
         var upS = Math.round((now() - loadedAt) / 1000);
@@ -448,13 +461,14 @@
         // that wait, and a panel that goes down unarmed sleeps until the next
         // daily screen refresh (lost the race on 2026-12-12 at 03:25).
         var sleepS = Math.min(MAX_WAKE_S, plan.sleepS);
-        // When Tesserae expects the next check-in, and when the alarm has to ring for that.
+        // When Tesserae expects the next check-in, and the minute the panel has to come up in
+        // for that: the first whole minute from which the check-in is not too soon.
         var targetAt = (plan.anchorAt > 0 ? plan.anchorAt : now()) + sleepS * 1000;
-        var lag = lagS();
-        var ringInS = Math.max(MIN_RING_S, (targetAt - now()) / 1000 + (lag === null ? WAKE_LEAD_S : CHECKIN_AFTER_S - lag));
-        // The panel's alarm clock runs fast while asleep: aim later so it rings on time.
-        var aimS = Math.min(MAX_WAKE_S, Math.round(ringInS * (1 + driftPct() / 100)));
-        var wakeAt = now() + aimS * 1000;
+        var wakeInS = Math.max(MIN_RING_S, (targetAt - now()) / 1000 + CHECKIN_AFTER_S - lagS());
+        // The panel's clock runs fast while asleep: on that clock the aim is later.
+        var stretch = 1 + driftPct() / 100;
+        var wakeAt = Math.ceil((now() + wakeInS * stretch * 1000) / 60000) * 60000;
+        if (wakeAt > now() + MAX_WAKE_S * 1000) wakeAt = Math.floor((now() + MAX_WAKE_S * 1000) / 60000) * 60000;
         var r2 = arm(wakeAt);
         if (!r2.panel.ok) {
           ui.status('cannot schedule a wake-up; staying awake on a JS timer');
@@ -465,7 +479,7 @@
         var hm = new Date(wakeAt);
         call(function () { ep.setScreenRefreshTime({ hour: hm.getHours(), minute: hm.getMinutes() }); });
         setJSON(K.lastArmed, wakeAt);
-        setJSON(K.due, { target: targetAt, ring: Math.round(now() + ringInS * 1000) });
+        setJSON(K.due, { target: targetAt, ring: Math.round(now() + (wakeAt - now()) / stretch) });
         var settle = Math.max(paintedAt + SETTLE_MS, loadedAt + START_SETTLE_MS) - now();
         if (notes.length > noted) settle = Math.max(settle, NOTE_GRACE_MS);
         if (settle > 0) {

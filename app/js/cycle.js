@@ -52,7 +52,6 @@
     staleAfterFailures: 2,    // failed wakes in a row before the kept frame is shown on a blank glass
     wakeBudgetS: 360,         // a wake still running after this is treated as failed, so a sleep is always planned
     powerButton: 'power',     // the Tesserae button a power-button wake is sent as ('' : none)
-    wakeLeadS: 20,            // wake this much early to cover boot + Wi-Fi association
     maxFrameBytes: 32 * 1024 * 1024
   };
 
