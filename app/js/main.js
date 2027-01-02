@@ -33,7 +33,13 @@
       if (pending) { var t = pending; pending = null; return wake(t); }
       if (plan.reason === 'unconfigured') { openSettings(); return; }
       forwardNotes();
-      return sleep(plan);
+      var done = sleep(plan);
+      // The platform notes things while it plans that sleep (how long after the alarm this
+      // check-in came, a sleep it made longer on battery), and the run usually ends in it:
+      // the next start is a cold boot with an empty list. Seen on 2027-01-01: the lag line
+      // of an alarm wake never reached Tesserae. So send once more now.
+      forwardNotes();
+      return done;
     }, function (err) {
       // runWake never rejects by design; this is a last-ditch guard.
       running = false;
@@ -52,7 +58,8 @@
     });
   }
 
-  // Send platform findings (privileged calls that failed) to Tesserae's Events page once each.
+  // Send platform findings (the start line, privileged calls that failed, what a sleep was
+  // planned on) to Tesserae's Events page, once each.
   var sentNotes = 0;
   function forwardNotes() {
     var notes = platform.notes || [];

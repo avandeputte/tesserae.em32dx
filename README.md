@@ -287,7 +287,7 @@ pairs as the stock `circuitpython_generic` kind, and moves itself to
 `app/config.json` is packaged with the app. Production:
 
 ```json
-{ "fwVersion": "0.1.9", "serverUrl": "http://<tesserae-host>:8765" }
+{ "fwVersion": "0.1.10", "serverUrl": "http://<tesserae-host>:8765" }
 ```
 
 Leave `installUrl` out: the launcher installs a newer version while the panel

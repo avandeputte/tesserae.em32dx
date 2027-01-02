@@ -103,6 +103,10 @@
     // the minute Tesserae allows, not its start.
     var CHECKIN_AFTER_S = cfg.checkinAfterS === undefined ? 30 : cfg.checkinAfterS;
     var MIN_RING_S = 240;                             // an alarm due before the panel is really down is lost
+    // What sleep() notes while it plans (the measured lag, a sleep made longer on battery) is
+    // sent by main.js right after sleep() returns. Where the panel would go down in that same
+    // instant, wait this long so the line gets out.
+    var NOTE_GRACE_MS = 5000;
     function lagS() {
       if (cfg.wakeLagS !== undefined) return cfg.wakeLagS;
       var l = getJSON(K.lag, null);
@@ -405,6 +409,7 @@
       /** plan: {sleepS, reason, stayAwake, serverTime?, anchorAt?}; anchorAt: when Tesserae heard from us (ms) */
       sleep: function (plan, wake) {
         if (timer) { clearT(timer); timer = null; }
+        var noted = notes.length;
         if (ep && alarmBoot && sleeps === 0 && plan.anchorAt > 0) learnLag(plan.anchorAt);
         sleeps++;
         if (ep) setClock(plan.serverTime);
@@ -462,6 +467,7 @@
         setJSON(K.lastArmed, wakeAt);
         setJSON(K.due, { target: targetAt, ring: Math.round(now() + ringInS * 1000) });
         var settle = Math.max(paintedAt + SETTLE_MS, loadedAt + START_SETTLE_MS) - now();
+        if (notes.length > noted) settle = Math.max(settle, NOTE_GRACE_MS);
         if (settle > 0) {
           ui.status('wake-up armed for ' + hm.toISOString() + '; waiting ' + Math.round(settle / 1000) + ' s for the panel to settle before sleeping');
           timer = setT(function () { timer = null; goDown(wakeAt, sleepS, wake); }, settle);
